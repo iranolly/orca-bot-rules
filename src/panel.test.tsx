@@ -1,14 +1,7 @@
-import {
-  afterEach,
-  assert,
-  hostError,
-  mockHost,
-  mount,
-  test,
-  type TestPanel
-} from 'orca/testing'
-import * as panelModule from './panel'
+import { afterEach, assert, hostError, test } from 'orca/testing'
+import { mountTestPanel, type TestPanel } from './testing/panel-harness.ts'
 import { cloneBots, cloneRules } from './ui/helpers'
+import { UI_DRAFT_KEY } from './ui/storage.ts'
 import type {
   ApplyInput,
   Bot,
@@ -288,15 +281,11 @@ afterEach(async () => {
   if (current) await current.unmount()
 })
 
-async function open(
-  options: FakeOptions = {},
-  persisted?: { plugin?: Record<string, unknown>; workspace?: Record<string, unknown> }
-) {
+async function open(options: FakeOptions = {}, storage?: Record<string, unknown>) {
   const backend = createFakeBackend(options)
-  const host = mockHost({ requests: backend.requests })
-  const view = await mount(panelModule, { host, persisted })
+  const view = await mountTestPanel({ requests: backend.requests, storage })
   mounted = view
-  return { view, backend, host }
+  return { view, backend }
 }
 
 function assertClean(view: TestPanel): void {
@@ -336,7 +325,7 @@ test('编辑自动保存本地草稿，未保存禁止预览，保存后重开�
     replace: true
   })
   assert.ok(view.find({ text: '有未保存修改' }))
-  const draft = view.persisted.plugin.draftRules as Rule[]
+  const draft = view.persisted.plugin[UI_DRAFT_KEY] as Rule[]
   assert.equal(draft[0].title, '回复先给结论！')
   assert.equal(draft[0].body, '先给结论，再补充理由。')
   assert.equal(backend.state.saveInputs.length, 0)
@@ -349,8 +338,8 @@ test('编辑自动保存本地草稿，未保存禁止预览，保存后重开�
   const persistedPlugin = { ...view.persisted.plugin }
   await view.unmount()
   mounted = undefined
-  const reopened = await mount(panelModule, {
-    host: mockHost({ requests: backend.requests }),
+  const reopened = await mountTestPanel({
+    requests: backend.requests,
     persisted: { plugin: persistedPlugin }
   })
   mounted = reopened
@@ -369,7 +358,7 @@ test('编辑自动保存本地草稿，未保存禁止预览，保存后重开�
   )
   assert.equal(reopened.find({ text: '有未保存修改' }), null)
   assert.ok(reopened.find({ text: /原稿已保存/ }))
-  assert.equal(reopened.persisted.plugin.draftRules, null)
+  assert.equal(reopened.persisted.plugin[UI_DRAFT_KEY], null)
   assertClean(reopened)
 })
 
@@ -399,7 +388,7 @@ test('新建、复制、删除确认与重开不恢复已删示例', async () =>
   await view.press({ role: 'button', text: '保存原稿' })
   assert.equal(backend.state.saveInputs.length, 1)
   assert.equal(backend.state.saveInputs[0].rules.length, 4)
-  assert.equal(backend.state.saveInputs[0].rules[3].title, '新规则')
+  assert.equal(backend.state.saveInputs[0].rules[0].title, '新规则')
 
   const savedIds = backend.state.saveInputs[0].rules.map((rule) => rule.id)
   assert.equal(new Set(savedIds).size, 4)
@@ -415,13 +404,13 @@ test('新建、复制、删除确认与重开不恢复已删示例', async () =>
   assert.equal(duplicated[1].body, duplicated[0].body)
   assert.ok(view.find({ text: /正文重复/ }))
 
-  // Delete needs a second confirmation (rule order: builtin-1, copy, builtin-2, builtin-3, new).
-  await view.press(view.findAll({ role: 'button', text: '删除' })[2])
+  // Delete needs a second confirmation (rule order: new, copy, builtin-1, builtin-2, builtin-3).
+  await view.press(view.findAll({ role: 'button', text: '删除' })[3])
   assert.ok(view.find({ text: /确定删除/ }))
   await view.press({ role: 'button', text: '取消' })
   assert.equal(view.find({ text: /确定删除/ }), null)
   assert.equal(backend.state.saveInputs.length, 2)
-  await view.press(view.findAll({ role: 'button', text: '删除' })[2])
+  await view.press(view.findAll({ role: 'button', text: '删除' })[3])
   await view.press({ role: 'button', text: '确认删除' })
   assert.equal(view.find({ text: '改动前先说明' }), null)
   await view.press({ role: 'button', text: '保存原稿' })
@@ -432,8 +421,8 @@ test('新建、复制、删除确认与重开不恢复已删示例', async () =>
   const persistedPlugin = { ...view.persisted.plugin }
   await view.unmount()
   mounted = undefined
-  const reopened = await mount(panelModule, {
-    host: mockHost({ requests: backend.requests }),
+  const reopened = await mountTestPanel({
+    requests: backend.requests,
     persisted: { plugin: persistedPlugin }
   })
   mounted = reopened
@@ -473,18 +462,18 @@ test('原稿校验在保存前拦住空值、超长和插件标记文字', async
   })
   await view.press({ role: 'button', text: '保存原稿' })
   assert.equal(backend.state.saveInputs.length, 1)
-  assert.equal(backend.state.saveInputs[0].rules[3].title, '合法标题')
+  assert.equal(backend.state.saveInputs[0].rules[0].title, '合法标题')
 
   // Body length is also guarded when a stale persisted draft is reopened.
   const persistedPlugin = { ...view.persisted.plugin }
   await view.unmount()
   mounted = undefined
-  const reopened = await mount(panelModule, {
-    host: mockHost({ requests: backend.requests }),
+  const reopened = await mountTestPanel({
+    requests: backend.requests,
     persisted: {
       plugin: {
         ...persistedPlugin,
-        draftRules: [
+        [UI_DRAFT_KEY]: [
           { id: 'builtin-1', title: '超长正文', body: '文'.repeat(4001) },
           builtIn[1],
           builtIn[2],
@@ -520,9 +509,9 @@ test('同步页按需读取 bot、多选排序并传正确顺序，改动后旧�
   await view.toggle({ type: 'Checkbox', label: '小助手' })
   assert.ok(view.find({ text: /已选 2 个/ }))
 
-  // Move the third rule to the top: [builtin-3, builtin-1, builtin-2].
-  await view.press(view.findAll({ role: 'button', text: '上移' })[2])
-  await view.press(view.findAll({ role: 'button', text: '上移' })[1])
+  // Move the third rule to the top with the keyboard handle: [builtin-3, builtin-1, builtin-2].
+  await view.pressKey({ role: 'button', label: /完成后说明结果/ }, 'ArrowUp')
+  await view.pressKey({ role: 'button', label: /完成后说明结果/ }, 'ArrowUp')
   await view.toggle({ type: 'Checkbox', label: '改动前先说明' })
 
   await view.press({ role: 'button', text: '生成预览' })
@@ -545,7 +534,7 @@ test('同步页按需读取 bot、多选排序并传正确顺序，改动后旧�
   await view.toggle({ type: 'Checkbox', label: '回复先给结论' })
   await view.press({ role: 'button', text: '生成预览' })
   assert.ok(view.find({ type: 'CodeView' }))
-  await view.press(view.findAll({ role: 'button', text: '下移' })[0])
+  await view.pressKey({ role: 'button', label: /完成后说明结果/ }, 'ArrowDown')
   assert.equal(view.find({ type: 'CodeView' }), null)
   // Regenerate, then bot selection clears it.
   await view.press({ role: 'button', text: '生成预览' })
@@ -847,8 +836,8 @@ test('删掉全部规则并保存后重开保持空原稿，不自动恢复示�
   const persistedPlugin = { ...view.persisted.plugin }
   await view.unmount()
   mounted = undefined
-  const reopened = await mount(panelModule, {
-    host: mockHost({ requests: backend.requests }),
+  const reopened = await mountTestPanel({
+    requests: backend.requests,
     persisted: { plugin: persistedPlugin }
   })
   mounted = reopened
@@ -883,8 +872,8 @@ test('删空全部规则并保存后，同步页仍显示撤销按钮且撤销�
   const persistedPlugin = { ...view.persisted.plugin }
   await view.unmount()
   mounted = undefined
-  const reopened = await mount(panelModule, {
-    host: mockHost({ requests: backend.requests }),
+  const reopened = await mountTestPanel({
+    requests: backend.requests,
     persisted: { plugin: persistedPlugin }
   })
   mounted = reopened
@@ -917,5 +906,171 @@ test('重开后可以从原稿状态撤销最近一次写入', async () => {
   assert.ok(view.find({ text: '撤销结果' }))
   assert.ok(view.find({ text: '合计 1 个 bot：已恢复 1 · 已跳过 0 · 失败 0' }))
   assert.equal(view.find({ role: 'button', text: '撤销这次写入' }), null)
+  assertClean(view)
+})
+
+test('新建规则后标题和正文编辑框直接出现在新建按钮下方，保存和放弃都按本地草稿处理', async () => {
+  const { view, backend } = await open()
+  const buttonOrder = view.orderOf({ role: 'button', text: '新建规则' })
+  await view.press({ role: 'button', text: '新建规则' })
+  const titleOrder = view.orderOf({ type: 'Input', label: '规则标题' })
+  const bodyOrder = view.orderOf({ type: 'Textarea', label: '规则正文' })
+  const existingOrder = view.orderOf({ text: '回复先给结论' })
+  assert.ok(buttonOrder >= 0)
+  assert.ok(titleOrder > buttonOrder)
+  assert.ok(bodyOrder > titleOrder)
+  assert.ok(existingOrder > bodyOrder)
+  assert.ok(view.find({ text: '有未保存修改' }))
+  const draft = view.state().draftRules
+  assert.ok(draft)
+  assert.equal(draft[0].title, '')
+  assert.equal(draft[1].title, '回复先给结论')
+  assert.equal(backend.state.saveInputs.length, 0)
+
+  await view.type({ type: 'Input', label: '规则标题' }, '新建标题')
+  await view.type({ type: 'Textarea', label: '规则正文' }, '新建正文')
+  const persistedDraft = view.persisted.plugin[UI_DRAFT_KEY] as Rule[]
+  assert.equal(persistedDraft[0].title, '新建标题')
+
+  await view.press({ role: 'button', text: '放弃修改' })
+  assert.equal(view.find({ type: 'Input', label: '规则标题' }), null)
+  assert.equal(view.state().draftRules, null)
+  assert.equal(view.state().savedRules.length, 3)
+  assert.equal(view.find({ text: '新建标题' }), null)
+  assert.equal(backend.state.saveInputs.length, 0)
+
+  await view.press({ role: 'button', text: '新建规则' })
+  await view.type({ type: 'Input', label: '规则标题' }, '新建标题')
+  await view.type({ type: 'Textarea', label: '规则正文' }, '新建正文')
+  await view.press({ role: 'button', text: '保存原稿' })
+  assert.equal(backend.state.saveInputs.length, 1)
+  assert.equal(backend.state.saveInputs[0].rules.length, 4)
+  assert.equal(backend.state.saveInputs[0].rules[0].title, '新建标题')
+  assert.equal(view.state().draftRules, null)
+  assertClean(view)
+})
+
+test('规则原稿拖动只改草稿，放弃还原，保存后才按新顺序重读，且不影响同步页排序', async () => {
+  const { view, backend } = await open({ bots: defaultBots })
+  assert.equal(view.findAll({ role: 'button', text: '上移' }).length, 0)
+  assert.equal(view.findAll({ role: 'button', text: '下移' }).length, 0)
+  const handles = view.findAll({ role: 'button', label: /^拖动排序：/ })
+  assert.equal(handles.length, 3)
+  assert.match(String(handles[0].props['aria-label']), /回复先给结论/)
+
+  // Non-adjacent forward move: first rule to the end with the keyboard handle.
+  await view.pressKey({ role: 'button', label: /第 1 条「回复先给结论」/ }, 'ArrowDown')
+  await view.pressKey({ role: 'button', label: /第 2 条「回复先给结论」/ }, 'ArrowDown')
+  const draft = view.state().draftRules
+  assert.ok(draft)
+  assert.deepEqual(
+    draft.map((rule) => rule.title),
+    ['改动前先说明', '完成后说明结果', '回复先给结论']
+  )
+  assert.ok(view.find({ text: '有未保存修改' }))
+  assert.equal(backend.state.saveInputs.length, 0)
+  const persistedDraft = view.persisted.plugin[UI_DRAFT_KEY] as Rule[]
+  assert.deepEqual(
+    persistedDraft.map((rule) => rule.title),
+    ['改动前先说明', '完成后说明结果', '回复先给结论']
+  )
+
+  // The sync tab keeps its own order and has no up/down buttons.
+  await view.select({ type: 'Tabs' }, 'sync')
+  assert.equal(view.findAll({ role: 'button', text: '上移' }).length, 0)
+  assert.equal(view.findAll({ role: 'button', text: '下移' }).length, 0)
+  assert.deepEqual(view.state().syncOrder, ['builtin-1', 'builtin-2', 'builtin-3'])
+  assert.deepEqual(view.state().selectedRuleIds, ['builtin-1', 'builtin-2', 'builtin-3'])
+
+  // Discard restores the saved manuscript order and clears the draft.
+  await view.select({ type: 'Tabs' }, 'rules')
+  await view.press({ role: 'button', text: '放弃修改' })
+  assert.equal(view.state().draftRules, null)
+  assert.deepEqual(
+    view.state().savedRules.map((rule) => rule.title),
+    ['回复先给结论', '改动前先说明', '完成后说明结果']
+  )
+  assert.equal(view.persisted.plugin[UI_DRAFT_KEY], null)
+
+  // Drag again, then save: the backend receives the new order and a fresh panel reads it.
+  await view.pressKey({ role: 'button', label: /第 1 条「回复先给结论」/ }, 'ArrowDown')
+  await view.pressKey({ role: 'button', label: /第 2 条「回复先给结论」/ }, 'ArrowDown')
+  await view.press({ role: 'button', text: '保存原稿' })
+  assert.equal(backend.state.saveInputs.length, 1)
+  assert.deepEqual(
+    backend.state.saveInputs[0].rules.map((rule) => rule.title),
+    ['改动前先说明', '完成后说明结果', '回复先给结论']
+  )
+  assert.deepEqual(
+    view.state().savedRules.map((rule) => rule.title),
+    ['改动前先说明', '完成后说明结果', '回复先给结论']
+  )
+  assert.equal(view.state().draftRules, null)
+
+  // Saving the manuscript does not reorder the sync tab's independent list.
+  await view.select({ type: 'Tabs' }, 'sync')
+  assert.deepEqual(view.state().syncOrder, ['builtin-1', 'builtin-2', 'builtin-3'])
+
+  const persistedPlugin = { ...view.persisted.plugin }
+  await view.unmount()
+  mounted = undefined
+  const reopened = await mountTestPanel({
+    requests: backend.requests,
+    persisted: { plugin: persistedPlugin }
+  })
+  mounted = reopened
+  assert.deepEqual(
+    reopened.state().savedRules.map((rule) => rule.title),
+    ['改动前先说明', '完成后说明结果', '回复先给结论']
+  )
+  assert.equal(reopened.find({ text: '有未保存修改' }), null)
+  assertClean(reopened)
+})
+
+test('同步页只能拖动本次选中的规则，拖动后预览按新顺序且旧预览失效，不改原稿和 bot 勾选', async () => {
+  const { view, backend } = await open({ bots: defaultBots })
+  await view.select({ type: 'Tabs' }, 'sync')
+  await view.press({ role: 'button', text: '读取本机 bot' })
+  await view.toggle({ type: 'Checkbox', label: '小助手' })
+  await view.toggle({ type: 'Checkbox', label: '改动前先说明' })
+
+  assert.equal(view.find({ role: 'button', label: /改动前先说明/ }), null)
+  assert.equal(view.findAll({ role: 'button', label: /^拖动排序：/ }).length, 2)
+
+  await view.press({ role: 'button', text: '生成预览' })
+  assert.equal(backend.state.previewInputs.length, 1)
+  assert.deepEqual(backend.state.previewInputs[0].ruleIds, ['builtin-1', 'builtin-3'])
+  assert.ok(
+    String(view.find({ type: 'CodeView' })?.props.code).includes('### 1. 回复先给结论')
+  )
+
+  // Drag selected rule 3 across the unselected rule 2 to the top.
+  await view.pressKey({ role: 'button', label: /第 3 位「完成后说明结果」/ }, 'ArrowUp')
+  await view.pressKey({ role: 'button', label: /第 2 位「完成后说明结果」/ }, 'ArrowUp')
+  assert.equal(view.find({ type: 'CodeView' }), null)
+  assert.deepEqual(view.state().syncOrder, ['builtin-3', 'builtin-1', 'builtin-2'])
+  assert.deepEqual(
+    view.state().savedRules.map((rule) => rule.title),
+    ['回复先给结论', '改动前先说明', '完成后说明结果']
+  )
+  assert.equal(view.state().draftRules, null)
+  assert.equal(view.state().selectedRuleIds.includes('builtin-2'), false)
+  assert.equal(view.find({ type: 'Checkbox', label: '改动前先说明' }).props.checked, false)
+  assert.equal(view.find({ type: 'Checkbox', label: '小助手' }).props.checked, true)
+
+  await view.press({ role: 'button', text: '生成预览' })
+  assert.equal(backend.state.previewInputs.length, 2)
+  assert.deepEqual(backend.state.previewInputs[1].ruleIds, ['builtin-3', 'builtin-1'])
+  assert.deepEqual(backend.state.previewInputs[1].botIds, ['bot-1'])
+  const code = String(view.find({ type: 'CodeView' })?.props.code)
+  assert.ok(code.includes('### 1. 完成后说明结果'))
+  assert.ok(code.includes('### 2. 回复先给结论'))
+
+  await view.select({ type: 'Tabs' }, 'rules')
+  assert.equal(view.state().draftRules, null)
+  const first = view.orderOf({ text: '回复先给结论' })
+  const second = view.orderOf({ text: '改动前先说明' })
+  const third = view.orderOf({ text: '完成后说明结果' })
+  assert.ok(first >= 0 && first < second && second < third)
   assertClean(view)
 })

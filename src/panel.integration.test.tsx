@@ -1,15 +1,8 @@
-import {
-  afterEach,
-  assert,
-  mockHost,
-  mount,
-  test,
-  type TestPanel
-} from 'orca/testing'
+import { afterEach, assert, test } from 'orca/testing'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import { join } from 'node:path'
-import * as panelModule from './panel'
+import { mountTestPanel, type TestPanel } from './testing/panel-harness.ts'
 import { createBackend, type BackendStorage } from './backend/backend.ts'
 import {
   STORAGE_KEY_LIMIT,
@@ -28,6 +21,17 @@ import {
 } from './backend/test-helpers.ts'
 import { generateBlock } from './core/block.ts'
 import activateWorker from './worker.ts'
+
+const panelModule = {}
+function mockHost(options: { requests: Record<string, (input: unknown) => unknown> }) {
+  return options
+}
+async function mount(
+  _module: unknown,
+  options: { host: { requests: Record<string, (input: unknown) => unknown> } }
+): Promise<TestPanel> {
+  return await mountTestPanel({ requests: options.host.requests })
+}
 
 let mounted: TestPanel | undefined
 
@@ -1450,9 +1454,9 @@ test('从三条内置例到预览、写入与撤销的完整流程只在临时�
     await view.toggle({ type: 'Checkbox', label: '小助手' })
     await view.toggle({ type: 'Checkbox', label: '研究助手' })
 
-    // Move the third preset to the top, then preview: order becomes [3, 1, 2].
-    await view.press(view.findAll({ role: 'button', text: '上移' })[2])
-    await view.press(view.findAll({ role: 'button', text: '上移' })[1])
+    // Move the third preset to the top with the keyboard handle, then preview: order becomes [3, 1, 2].
+    await view.pressKey({ role: 'button', label: /完成后说明结果/ }, 'ArrowUp')
+    await view.pressKey({ role: 'button', label: /完成后说明结果/ }, 'ArrowUp')
     await view.press({ role: 'button', text: '生成预览' })
 
     const expectedBlock = generateBlock([

@@ -1,4 +1,3 @@
-import { plugin, type JsonValue } from 'orca'
 import type {
   ApplyInput,
   Bot,
@@ -13,6 +12,21 @@ import type {
   WorkspaceState,
   WriteRowsResponse
 } from './types'
+
+export type PanelRequest = (
+  name: string,
+  input?: unknown,
+  options?: { timeoutMs?: number }
+) => Promise<unknown>
+
+export type PanelApi = {
+  loadWorkspace(): Promise<WorkspaceState>
+  saveWorkspace(input: SaveInput): Promise<WorkspaceState>
+  listLocalBots(): Promise<ListBotsResponse>
+  requestPreview(input: PreviewInput): Promise<PreviewResponse>
+  applyPreview(input: ApplyInput): Promise<WriteRowsResponse>
+  undoLastWrite(): Promise<WriteRowsResponse>
+}
 
 const ROW_STATUSES: readonly RowStatus[] = [
   'add',
@@ -143,37 +157,27 @@ function parseWriteRows(value: unknown): WriteRowsResponse {
   return { rows: parseRows(value.rows), canUndo: value.canUndo }
 }
 
-export async function loadWorkspace(): Promise<WorkspaceState> {
-  const answer = await plugin.request('load', {})
-  return parseState(answer)
-}
-
-export async function saveWorkspace(input: SaveInput): Promise<WorkspaceState> {
-  const answer = await plugin.request('save', input as unknown as JsonValue, { timeoutMs: 60000 })
-  return parseState(answer)
-}
-
-export async function listLocalBots(): Promise<ListBotsResponse> {
-  const answer = await plugin.request('listBots', {})
-  if (!isRecord(answer) || !Array.isArray(answer.bots)) badShape()
-  return { bots: parseBots(answer.bots) }
-}
-
-export async function requestPreview(input: PreviewInput): Promise<PreviewResponse> {
-  const answer = await plugin.request('preview', input as unknown as JsonValue, {
-    timeoutMs: 60000
-  })
-  return parsePreview(answer)
-}
-
-export async function applyPreview(input: ApplyInput): Promise<WriteRowsResponse> {
-  const answer = await plugin.request('apply', input as unknown as JsonValue, {
-    timeoutMs: 120000
-  })
-  return parseWriteRows(answer)
-}
-
-export async function undoLastWrite(): Promise<WriteRowsResponse> {
-  const answer = await plugin.request('undo', {}, { timeoutMs: 120000 })
-  return parseWriteRows(answer)
+export function createPanelApi(request: PanelRequest): PanelApi {
+  return {
+    async loadWorkspace(): Promise<WorkspaceState> {
+      return parseState(await request('load', {}))
+    },
+    async saveWorkspace(input: SaveInput): Promise<WorkspaceState> {
+      return parseState(await request('save', input, { timeoutMs: 60000 }))
+    },
+    async listLocalBots(): Promise<ListBotsResponse> {
+      const answer = await request('listBots', {})
+      if (!isRecord(answer) || !Array.isArray(answer.bots)) badShape()
+      return { bots: parseBots(answer.bots) }
+    },
+    async requestPreview(input: PreviewInput): Promise<PreviewResponse> {
+      return parsePreview(await request('preview', input, { timeoutMs: 60000 }))
+    },
+    async applyPreview(input: ApplyInput): Promise<WriteRowsResponse> {
+      return parseWriteRows(await request('apply', input, { timeoutMs: 120000 }))
+    },
+    async undoLastWrite(): Promise<WriteRowsResponse> {
+      return parseWriteRows(await request('undo', {}, { timeoutMs: 120000 }))
+    }
+  }
 }
