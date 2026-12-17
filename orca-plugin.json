@@ -1,0 +1,29 @@
+{
+  "manifestVersion": 2,
+  "id": "bot-rules",
+  "name": "Bot Rules",
+  "version": "0.1.0",
+  "description": "在多个本机 bot 的 SOUL.md 中同步一份公共规则：先预览，确认后写入，并可撤销。",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "rules",
+        "title": "公共规则",
+        "icon": "bot",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    }
+  ]
+}
